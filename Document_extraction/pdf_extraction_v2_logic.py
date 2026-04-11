@@ -76,6 +76,46 @@ def _extract_json_from_text(text: str) -> Dict[str, Any]:
     raise ValueError("Failed to parse valid JSON from model response.")
 
 
+def _build_metering(response: Any, model_name: str) -> Dict[str, Any]:
+    """
+    Build metering in the same shape as other providers (e.g. Together AI):
+
+        provider, model, prompt_tokens, completion_tokens, total_tokens
+
+    `total_tokens` is always prompt_tokens + completion_tokens so totals stay
+    consistent with simple billing math (like your Together AI responses).
+
+    Note: Gemini also reports `total_token_count`, which can be larger because it
+    may count internal processing; that value is not used for `total_tokens` here.
+    """
+    usage = getattr(response, "usage_metadata", None)
+
+    prompt_tokens = 0
+    completion_tokens = 0
+    if usage is not None:
+        prompt_tokens = int(
+            getattr(usage, "prompt_token_count", None)
+            or getattr(usage, "prompt_tokens", None)
+            or 0
+        )
+        completion_tokens = int(
+            getattr(usage, "candidates_token_count", None)
+            or getattr(usage, "completion_tokens", None)
+            or 0
+        )
+
+    # Same convention as Together-style metering: total = prompt + completion
+    total_tokens = prompt_tokens + completion_tokens
+
+    return {
+        "provider": "google-gemini",
+        "model": model_name,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
 def _upload_pdf_sync(file_bytes: bytes, filename: str) -> Optional[Any]:
     """Upload PDF to Gemini File API and return file handle if available."""
     api_key = validate_api_key()
@@ -158,9 +198,11 @@ async def extract_pdf_to_structured_json(
     response = await asyncio.to_thread(model.generate_content, contents)
     response_text = getattr(response, "text", None) or ""
     extracted_json = _extract_json_from_text(response_text)
+    metering = _build_metering(response=response, model_name=chosen_model)
 
     return {
         "extracted_json": extracted_json,
+        "metering": metering,
         "metadata": {
             "model": chosen_model,
             "used_file_api": uploaded_file is not None,

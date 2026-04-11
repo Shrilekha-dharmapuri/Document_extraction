@@ -21,6 +21,35 @@ router = APIRouter(
     tags=["PDF Extraction V2"],
 )
 
+HARDCODED_INSTRUCTIONS = """
+Extract this PDF as an invoice and return valid JSON only.
+
+Return a single JSON object with:
+- document_type
+- invoice_header
+- seller
+- buyer
+- shipping_details
+- payment_details
+- line_items
+- totals
+- taxes
+- dates
+- additional_fields
+- extraction_notes
+
+Rules:
+1) Set document_type to "invoice".
+2) Extract common invoice fields: invoice number/date, PO number, currency, due date.
+3) Extract seller and buyer details (name, address, tax ids, contact info if present).
+4) Extract line items with quantity, unit price, tax, and line total.
+5) Extract totals: subtotal, tax totals, grand total, amount in words, balance due.
+6) Normalize dates to YYYY-MM-DD when possible.
+7) Keep numeric values as numbers where possible.
+8) Use null for missing fields.
+9) Do not hallucinate. Do not include markdown or explanations.
+""".strip()
+
 app = FastAPI(
     title="PDF Extraction API V2",
     description=(
@@ -51,9 +80,6 @@ async def health() -> Dict[str, str]:
 @router.post("/pdf-extraction-v2")
 async def pdf_extraction_v2(
     document: UploadFile = File(..., description="PDF document file"),
-    instructions: Optional[str] = Form(
-        None, description="Extraction instructions text (optional)"
-    ),
     use_gemini_file_api: str = Form(
         "true", description="Upload PDF to Gemini File API before extraction"
     ),
@@ -95,14 +121,12 @@ async def pdf_extraction_v2(
             detail={"error": "Empty file", "message": "Uploaded PDF is empty."},
         )
 
-    instructions_text = (instructions or "").strip()
-
     use_file_api = str(use_gemini_file_api).strip().lower() in {"true", "1", "yes", "on"}
     try:
         extraction_result = await extract_pdf_to_structured_json(
             document_bytes=document_bytes,
             filename=document.filename or "document.pdf",
-            instructions=instructions_text,
+            instructions=HARDCODED_INSTRUCTIONS,
             use_file_api=use_file_api,
         )
     except ValueError as exc:
@@ -123,10 +147,11 @@ async def pdf_extraction_v2(
             "input": {
                 "filename": document.filename or "document.pdf",
                 "mime_type": "application/pdf",
-                "has_instructions": bool(instructions_text),
+                "instructions_source": "hardcoded",
                 "json_schema_used": False,
             },
             "extracted_json": extraction_result.get("extracted_json"),
+            "metering": extraction_result.get("metering"),
             "metadata": extraction_result.get("metadata"),
         }
     )
